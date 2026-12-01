@@ -12,6 +12,10 @@ AdafruitIO_WiFi io(IO_USERNAME, IO_KEY, WIFI_SSID, WIFI_PASS);
 AdafruitIO_Feed *feedEstadoLed = io.feed("estadoled");
 AdafruitIO_Feed *feedLuminosidade = io.feed("luminosidade");
 
+// [DESAFIO FINAL] Feeds do modo automático
+AdafruitIO_Feed *feedModoAutomatico = io.feed("modoautomatico");
+AdafruitIO_Feed *feedLimiteLuz = io.feed("limiteluz");
+
 // Estado compartilhado do LED
 bool estadoLed = false;
 
@@ -26,12 +30,22 @@ unsigned long ultimoEnvioLdr = 0;
 const unsigned long INTERVALO_LDR = 3000;
 int luminosidadeAnterior = -1;
 
+// [DESAFIO FINAL] Estado do modo automático
+bool modoAutomatico = false;
+int limiteLuz = 30;
+int ultimaLuminosidade = -1;
+
 // Protótipos das funções
 void handleEstadoLed(AdafruitIO_Data *data);
 void atualizarLed();
 void publicarEstadoLed();
 void verificarBotao();
 int lerLuminosidadePercentual();
+
+// [DESAFIO FINAL] Protótipos
+void handleModoAutomatico(AdafruitIO_Data *data);
+void handleLimiteLuz(AdafruitIO_Data *data);
+void avaliarModoAutomatico();
 
 void setup()
 {
@@ -48,6 +62,10 @@ void setup()
     // Registra a callback que recebe comandos remotos
     feedEstadoLed->onMessage(handleEstadoLed);
 
+    // [DESAFIO FINAL] Callbacks do modo automático e do limite
+    feedModoAutomatico->onMessage(handleModoAutomatico);
+    feedLimiteLuz->onMessage(handleLimiteLuz);
+
     Serial.println("Conectando ao Adafruit IO...");
     io.connect();
 
@@ -61,6 +79,10 @@ void setup()
     Serial.println(io.statusText());
 
     // Recupera o último estado armazenado no feed
+    // [DESAFIO FINAL] Recupera modo e limite armazenados
+    feedModoAutomatico->get();
+    feedLimiteLuz->get();
+
     feedEstadoLed->get();
 }
 
@@ -80,6 +102,10 @@ void loop()
         Serial.print(luminosidadeAtual);
         Serial.println("%");
 
+        // [DESAFIO FINAL] Guarda a leitura e aplica o modo automático
+        ultimaLuminosidade = luminosidadeAtual;
+        avaliarModoAutomatico();
+
         // Publica somente quando o valor se alterar
         if (luminosidadeAtual != luminosidadeAnterior)
         {
@@ -97,6 +123,15 @@ void handleEstadoLed(AdafruitIO_Data *data)
     String valorRecebido = data->toString();
     valorRecebido.trim();
     valorRecebido.toLowerCase();
+
+    // [DESAFIO FINAL] No modo automático, comandos manuais diferentes do estado atual são ignorados
+    if (modoAutomatico && (valorRecebido == "true" || valorRecebido == "false") &&
+        (valorRecebido == "true") != estadoLed)
+    {
+        Serial.println("Modo automático ativo: comando manual ignorado.");
+        publicarEstadoLed();
+        return;
+    }
 
     if (valorRecebido == "true")
     {
@@ -158,7 +193,12 @@ void verificarBotao()
             estadoBotaoEstavel = leituraAtual;
 
             // INPUT_PULLUP: LOW indica pressionamento
-            if (estadoBotaoEstavel == LOW)
+            // [DESAFIO FINAL] No modo automático o botão físico é ignorado
+            if (estadoBotaoEstavel == LOW && modoAutomatico)
+            {
+                Serial.println("Modo automático ativo: botão físico ignorado.");
+            }
+            else if (estadoBotaoEstavel == LOW)
             {
                 estadoLed = !estadoLed;
                 atualizarLed();
@@ -176,4 +216,81 @@ int lerLuminosidadePercentual()
     // Converte a escala do ADC para 0 a 100
     int percentual = map(leitura, 0, 4095, 0, 100);
     return constrain(percentual, 0, 100);
+}
+
+
+
+// [DESAFIO FINAL] Callback: recebe true/false do feed modoautomatico
+void handleModoAutomatico(AdafruitIO_Data *data)
+{
+    String valorRecebido = data->toString();
+    valorRecebido.trim();
+    valorRecebido.toLowerCase();
+
+    if (valorRecebido == "true")
+    {
+        modoAutomatico = true;
+    }
+    else if (valorRecebido == "false")
+    {
+        modoAutomatico = false;
+    }
+    else
+    {
+        Serial.println("Valor de modo automático não reconhecido.");
+        return;
+    }
+
+    Serial.print("Modo automático: ");
+    Serial.println(valorRecebido);
+
+    // Aplica a regra imediatamente ao ativar
+    avaliarModoAutomatico();
+}
+
+// [DESAFIO FINAL] Callback: recebe o limite (0 a 100) do feed limiteluz
+void handleLimiteLuz(AdafruitIO_Data *data)
+{
+    String valorRecebido = data->toString();
+    valorRecebido.trim();
+
+    bool numerico = valorRecebido.length() > 0;
+    for (unsigned int i = 0; i < valorRecebido.length(); i++)
+    {
+        if (!isDigit(valorRecebido[i]))
+        {
+            numerico = false;
+        }
+    }
+
+    if (!numerico)
+    {
+        Serial.println("Valor de limite não reconhecido.");
+        return;
+    }
+
+    limiteLuz = constrain(valorRecebido.toInt(), 0, 100);
+    Serial.print("Limite de luz: ");
+    Serial.println(limiteLuz);
+
+    avaliarModoAutomatico();
+}
+
+// [DESAFIO FINAL] Liga o LED abaixo do limite e desliga no limite ou acima.
+// Publica em estadoled somente quando o estado muda.
+void avaliarModoAutomatico()
+{
+    if (!modoAutomatico || ultimaLuminosidade < 0)
+    {
+        return;
+    }
+
+    bool deveLigar = ultimaLuminosidade < limiteLuz;
+
+    if (deveLigar != estadoLed)
+    {
+        estadoLed = deveLigar;
+        atualizarLed();
+        publicarEstadoLed();
+    }
 }
